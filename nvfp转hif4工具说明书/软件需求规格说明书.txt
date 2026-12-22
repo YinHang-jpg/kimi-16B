@@ -1,0 +1,267 @@
+产品名称	密级
+NVFP4转HiF4工具	机密
+产品版本	共14页
+1.2	
+
+
+AMCT支持将NVFP4格式的模型权重转为HiF4的工具 软件需求规格说明书
+
+
+
+
+
+拟制	张见	日期	2026-07-30
+审核	姚广修	日期	2026-07-30
+批准	SE	日期	yyyy-mm-dd
+
+
+
+ 
+
+
+
+华为技术有限公司
+版权所有  侵权必究
+
+（REP01T01 V2.6 / 仅供内部使用）
+ 
+修订记录
+日期	修订版本	修改描述	作者
+2026-07-08	1.0	初稿完成	张见（z84450661）
+2026-07-27	1.1	更新 CLI 入口，支持由 deploy 或 ptq 调用。模型格式由软件自动探测。将端到端 NVFP4→BF16→HiF4 流程拆分，只保留NVFP4→BF16的解码，HiF4 打包/伪量化复用仓内 HiF4 Cast工具。把解码文件路径从amct_pytorch/experimental改到了amct_pytorch/common/utils	张见（z84450661）
+2026-07-30	1.2	配套的软件设计说明书做了修改，需求说明书没有做修改	张见（z84450661）
+			
+			
+
+ 
+目  录
+XX 软件需求规格说明书	1
+1	简介	7
+1.1	目的	7
+1.2	范围	7
+2	总体概述	7
+2.1	软件概述	7
+2.1.1	项目介绍	7
+2.1.2	产品环境介绍	7
+2.2	软件功能	7
+2.3	设计约束	8
+2.3.1	用户特征	8
+2.3.2	标准符合性	8
+2.3.3	硬件约束	8
+2.3.4	技术限制	8
+2.4	假设和依赖关系	8
+3	功能需求	8
+3.1	功能需求1	9
+4	性能需求	11
+4.1	性能需求1	11
+5	质量需求	12
+5.1	可维护性	12
+5.1.1	告警	12
+5.1.2	日志	12
+5.2	可测试性	12
+5.3	可移植性	12
+6	其他需求	12
+6.1	数据库	13
+6.2	操作	13
+6.3	本地化	13
+7	外部接口	13
+7.1	用户接口	13
+7.2	软件接口	13
+7.3	硬件接口	14
+7.4	通讯接口	14
+8	需求分级	14
+9	待确定问题	15
+10	附录	15
+10.1	附录A  可行性分析结果	15
+10.2	附录B  需求建模	15
+10.2.1	数据流图	15
+10.2.2	数据字典	15
+
+ 
+表目录
+表1	样表	7
+
+
+图目录
+图1	样图	7
+ 
+AMCT支持将NVFP4格式的模型权重转为HiF4格式的工具软件需求规格说明书
+
+关键词：
+NVFP4, HiF4, 离线转换，权重反量化，伪量化
+摘要：
+	本文档规定 NVFP4→BF16 离线权重解码工具（unpack_nvfp4）在 AMCT 中必须支持的能力、输入/输出与验收标准，不含算法与实现细节。该工具仅做解码, 将 NVIDIA TRT-LLM 格式的 NVFP4 checkpoint 反量化为 BF16 浮点权重，数值与 TRT-LLM 参考实现一致。它由AMCT框架 CLI deploy / ptq --quant_dtype hifp 自动调用，系统自动探测输入格式，将 NVFP4 解码为 BF16，再由下游的HiF4-cast 工具内的 hifloat4_quant 函数进行 HiF4格式的转换。
+HiF4 量化不在本工具内。deploy 对解码后的 BF16 打包为 HiF4，ptq 对解码后的 BF16 做 HiF4 伪量化。hifp 为统一的 HiFloat dtype，4-bit 通过 --bit_config 选择。由于HiF4 直转不需要校准数据集，--algos 参数留空即可。
+
+缩略语清单：
+缩略语	英文全名	中文解释
+NVFP4	NVIDIA Float Point 4-bit	NVIDIA 定义的 4 位浮点格式（E2M1 + E4M3 block scale + global scale）
+TRT-LLM	TensorRT Large Language Model	NVIDIA 大语言模型推理引擎
+E2M1	2-bit Exponent, 1-bit Mantissa	2 位指数、1 位尾数的 4-bit 浮点
+E4M3	4-bit Exponent, 3-bit Mantissa	4 位指数、3 位尾数的 8-bit 浮点（NVFP4 块 scale 格式）
+BF16	Brain Floating Point 16	16 位脑浮点格式
+HiF4	High-precision Float 4-bit	4 比特高精度浮点格式
+Safetensors	Safe Tensors	安全的模型权重序列化格式
+AMCT	Ascend Model Compression Toolkit	昇腾模型压缩工具包
+SF	Scale Factor	缩放因子
+
+
+ 
+1	简介
+1.1	目的
+为 AMCT 提供 NVFP4 checkpoint 到 BF16 的离线解码能力，作为 HiF4 流程的前置解码步骤。部署工程师在模型引擎 CLI 中指定 HiF4 目标后，系统自动探测 NVFP4 输入、自动解码为 BF16，再由 deploy 打包为 HiF4，或由 ptq 执行 HiF4 伪量化，以进行精度评估或部署。 
+1.2	范围
+本规格说明书覆盖以下模块和调用入口：
+-	将NVFP4模型权重解码为BF16的函数， amct_pytorch/common/utils/decode/unpack_nvfp4.py。 这个功能可以从deploy / ptq --quant_dtype hifp自动调用。当想将NVFP4模型转为HiF4格式时，将--bit_config 选择为4-bit。 amct仓库会自动探测 NVFP4格式，解码为 BF16 后，如果调用的是deploy，模型权重会被转为HiF4打包格式。如果调用的是ptq，模型权重会被转为浮点伪量化格式。当调用ptq时，因为直转功能不需要任何校准数据集，--algs参数不需要传入任何选项，留空即可。其中，关于FP4格式的解码工具拆到了这个文件夹中，因为后续还会接入MXFP4转HiF4工具，这部分可以共用。amct_pytorch/common/utils/decode/fp4_formats.py
+-	自动检测输入模型权重的格式，amct_pytorch/common/utils/decode/detect.py。其中的detect_source_format函数会检测格式，接着由decode_to_bf16函数分配到不同的解码函数。目前该工具能检测浮点、HiF4和NVFP4的输入格式。
+    本说明书不包含 HiF4 量化本身、MXFP4/MXFP8 转换、A6 硬件推理，以及反量化公式、nibble 解包实现细节。
+
+
+2	总体概述
+2.1	软件概述
+2.1.1	项目介绍
+    NVFP4 是 NVIDIA TRT-LLM 使用的 4-bit 权重压缩格式，以 E2M1 元素、E4M3 块 scale（每 16 元素一个）及全局 per-channel scale 的形式打包为 uint8 紧凑字节。
+本工具仅执行解码，能将 NVFP4 紧凑字节反量化为 BF16 浮点权重，输出与输入权重中 index.json 结构一致的 BF16 safetensors 分片。用户在 ptq / deploy 指定 HiF4 目标后，AMCT框架会自动完成“探测 NVFP4 → 解码 BF16 → 下游 HiF4”的步骤。其中ptq --quant_dtype hifp 能对解码后的 BF16 做 HiF4 伪量化并输出浮点，而deploy --quant_dtype hifp 能对解码后的 BF16 打包为 HiF4。4-bit 由 --bit_config 选择。另外在使用ptq时，--algos可以留空。
+
+
+2.1.2	产品环境介绍
+软硬件	版本要求
+NPU型号	A2（910B, dav-2201）、A3（910_93, dav-2201）。因为HiF4伪量化步骤时需要用到NPU。
+内存	建议 ≥ 32 GB（大模型需更多）
+UB大小	A2: 256 KB / A3: 512 KB（kernel 运行时自适应）
+
+CANN版本	≥ 8.5.0
+Pytorch版本	≥ 2.1
+Torch_npu版本	与 CANN 配套版本
+Python版本	≥ 3.8
+
+
+2.2	软件功能
+主要实现一个功能，将模型的权重格式由NVFP4转换为HiF4格式。在调用ptq/deploy的CLI命令行后，框架能自动探测 模型的NVFP4格式，先解码为 BF16，再自动调用仓库内的HiF4-cast工具执行 HiF4 伪量化或打包，用户无需指定输入格式或--algos校准算法。
+2.3	设计约束
+2.3.1	用户特征
+不适用。
+2.3.2	标准符合性
+不适用。
+2.3.3	硬件约束
+不适用。
+2.3.4	技术限制
+不适用。
+2.4	假设和依赖关系
+这个功能的实现前提是需要AMCT仓库已经集成了HiF4-cast功能。
+3	功能需求
+以下内容的需求编号均为AR00002UA7。
+3.1	将NVFP4转为HiF4格式
+1. 	介绍
+实现一个功能，能将输入模型的NVFP4权重转为HiF4格式。调用ptq / deploy --quant_dtype hifp 时，框架能自动探测输入权重的量化格式。当输入为 NVFP4 时，自动先解码为 BF16，再由框架内已有的HiF4-cast工具转为 HiF4格式。ptq 输出 HiF4 伪量化后的浮点权重，deploy 输出 HiF4 打包字节权重。
+用户仅需指定量化目标（--quant_dtype hifp + --bit_config 选择 4-bit）、输入目录和输出目录；无需显式指定输入格式，也无需 --algos 与校准数据集。
+2. 	相关协议章节和协议模糊点及实现处理
+不适用。
+3. 	输入
+输入参数	数据类型	说明
+--quant_dtype	str	固定为 hifp（统一 HiFloat dtype）
+--bit_config	str (path)	选择 4-bit HiF4 的 YAML，例如 amct_pytorch/configs/hifloat4.yaml（w_bits=4）
+--model	str (path)	待处理 checkpoint 目录（含 config.json、*.safetensors 及自身 index，或单文件 model.safetensors）
+--output_dir	str (path)	输出目录
+--algos	list（默认 []）	HiF4 免校准，留空即可，无需校准数据集
+
+
+4. 	处理
+有效性检测：
+-	--model 目录须含 model.safetensors.index.json 或 model.safetensors，否则抛出 FileNotFoundError；--output_dir 不存在时自动创建。
+-	模型输入的量化权重格式如果不是 NVFP4/HiF4/浮点，须抛出 ValueError.
+异常值处理：
+-	输入模型权重中不存在的 key 标记为 missing，跳过并继续。
+-	量化中间 key（weight_scale*、input_scale、alpha 等）丢弃，不写入 中间解码BF16 格式的模型权重中。
+
+5. 	输出
+输出参数	数据类型	文件路径	说明
+*.safetensors	BF16 解码分片（bfloat16）	内部临时目录 / --output_dir	NVFP4 反量化后的 BF16 权重，数值与 TRT-LLM 参考一致
+model.safetensors.index.json	JSON index	同上	更新后的权重映射及 metadata.total_size
+ptq 最终输出	浮点 safetensors	--output_dir	在 BF16 上施加 HiF4 伪量化后的浮点权重
+deploy 最终输出	HiF4 packed safetensors	--output_dir	在 BF16 上施加 HiF4 打包后的部署权重
+
+
+用户接口例子：
+# ptq：自动探测 NVFP4 → 解码 BF16 → HiF4 fake-quant（输出浮点）。
+# 其中因为HiF4-cast工具不需要校准数据集，--algos 留空（默认 []）
+python -m amct_pytorch.cli.llm.ptq --quant_dtype hifp \
+--bit_config amct_pytorch/configs/hifloat4.yaml \
+--model /path/to/nvfp4 --output_dir /path/to/out
+
+# deploy：自动探测 NVFP4 → 解码 BF16 → HiF4 pack（输出 HiF4）
+python -m amct_pytorch.cli.llm.deploy --quant_dtype hifp \
+--bit_config amct_pytorch/configs/hifloat4.yaml \
+--model /path/to/nvfp4 --output_dir /path/to/out
+
+4	性能需求
+不涉及。
+4.1	低功耗需求
+4.2	性能需求1
+5	质量需求
+不涉及。
+5.1	可维护性
+5.1.1	告警
+5.1.2	日志
+5.2	可测试性
+5.3	可移植性
+6	其他需求
+不涉及。
+6.1	数据库
+6.2	操作
+6.3	本地化
+7	外部接口
+不涉及。
+7.1	用户接口
+7.2	软件接口
+7.3	硬件接口
+7.4	通讯接口
+8	需求分级
+不涉及。
+需求ID	需求名称	需求分级
+		
+		
+		
+		
+		
+		
+		
+
+9	待确定问题
+不涉及。
+需求ID	问题描述	影响
+(H/M/L)	风险	责任人	解决日期	状态(Open/Close)
+						
+						
+						
+						
+						
+						
+10	附录
+10.1	附录A  可行性分析结果
+不涉及。
+10.2	附录B  需求建模
+不涉及。
+10.2.1	数据流图
+10.2.1.1	顶层数据流图
+ 数据流说明
+数据名称	描述	数据来源	数据去向
+NVFP4 checkpoint	TRT-LLM 紧凑字节权重，含自身 index	用户输入	自动探测与 NVFP4 解码
+CLI 参数	--quant_dtype hifp、--bit_config、--model、--output_dir；--algos 留空	用户输入	ptq/deploy
+BF16 中间结果	NVFP4 解码后的 BF16 分片及 index	NVFP4 解码	HiF4-cast工具
+最终输出	ptq 路径会输出浮点伪量化，deploy路径会输出 HiF4 打包字节诶	HiF4-cast工具	用户/推理引擎
+
+10.2.1.2	0层数据流图
+ 加工说明
+编号及名称	输入	输出	描述
+P1 自动检测模型权重格式	`index.json`	`weight_map`, `by_file`	先自动检测模型权重格式，读取 config.json 与权重标记，识别是否是 NVFP4、HiF4、FP16/BF16中的一个，不支持的量化格式报错。如输入格式为NVFP4时，读 BF16 index，反转为 `{shard→[keys]}`，用来在P2解码权重分片。
+P2 解码	NVFP4格式的模型权重，和用于逐分片解码的索引文件`weight_map`, `by_file`	BF16格式的模型权重	逐 shard 加载，对每个 key 调 `transform_fn`。根据权重情况采取不同的处理方案，量化 .weight 解码 BF16，量化中间 key 丢弃，其余直拷。
+P3 转换为HiF4格式	BF16格式的模型权重	HiF4格式的模型权重	ptq 在 BF16 上执行 HiF4 伪量化；deploy 在 BF16 上执行 HiF4 pack。
+P4 分片写出	HiF4格式的模型权重	`*.safetensors`, `index.json`, 	写出最终 checkpoint、index。
+
+ 
+参考资料清单：
+(1)	Luo, Y., Huang, J., Cheng, Y., Yu, Z., Zhang, K., Hong, K., Ma, X., Wang, X., Tong, A., Hu, G., Xu, Y., Taghian, M., Wu, P., Li, G., Peng, Y., Hu, T., Chen, M., Mi, M. B., Liu, H., ... Liao, H. (2026). HiFloat4 format for language model inference [Preprint]. arXiv. https://arxiv.org/abs/2602.11287
+(2)	Global Computing Consortium. (n.d.). HiFloat4 [Computer software]. GitHub. https://github.com/global-computing-consortium/HiFloat4
+(3)	CANN. (n.d.). AMCT [Computer software]. GitCode. https://gitcode.com/cann/amct
+(4)	TRT-LLM NVFP4 格式文档。 NVIDIA. (n.d.). TensorRT-LLM: Quantization. GitHub. Retrieved July 7, 2026, from https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/features/quantization.md

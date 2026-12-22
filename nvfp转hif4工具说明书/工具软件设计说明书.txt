@@ -1,0 +1,290 @@
+产品名称	密级
+NVFP4转HiF4工具	机密
+产品版本	共13页
+1.2	
+
+AMCT支持将NVFP4格式的模型权重转为HiF4的工具软件设计说明书
+
+
+
+
+拟制	张见	日期	2026-07-30
+审核	姚广修	日期	2026-07-30
+批准	PL	日期	yyyy-mm-dd
+
+
+
+ 
+
+
+华为技术有限公司
+版权所有  侵权必究
+
+
+（DVP05T04 V2.8 / 仅供内部使用）
+ 
+修订记录
+日期	修订版本	CR号	修改章节	修改描述	作者
+2026-07-08	1.00			初稿完成	张见（z84450661）
+2026-07-29	1.1		全篇	更新 CLI 入口，支持由 deploy 或 ptq 调用。模型格式由软件自动探测。将端到端 NVFP4→BF16→HiF4 流程拆分，只保留NVFP4→BF16的解码，HiF4 打包/伪量化复用仓内 HiF4 Cast工具。把解码文件路径从amct_pytorch/experimental改到了amct_pytorch/common/utils	张见（z84450661）
+2026-07-30	1.2		3.2.1节	删除了自动检测模型权重格式的功能，删除了重构模型权重读写代码的内容，因为这两部分被添加到了HiF4-cast工具文档的3.2.1节的子模块6中	张见（z84450661）
+yyyy-mm-dd	1.01	xxx	x.x.x; y.y.y	修改XXX
+1.	Xxx
+2.	Xxx
+3.	...	姓名+工号
+		xxx	x.x.x; y.y.y	修改XXX
+1.	Xxx
+2.	Xxx
+3.	...	
+					
+					
+					
+					
+					
+					
+ 
+目  录
+1	简介	7
+1.1	目的	7
+1.2	范围	7
+1.2.1	软件名称	7
+1.2.2	软件功能	7
+2	第零层设计描述	7
+2.1	软件系统上下文定义	7
+2.2	设计约束	7
+2.2.1	遵循标准	8
+2.2.2	硬件限制	8
+2.2.3	技术限制	8
+2.2.4	系统配置	8
+2.3	设计思路(可选)	8
+2.4	协议一致性问题设计	8
+3	第一层设计描述	9
+3.1	总体结构	10
+3.1.1	模块划分	10
+3.2	分解描述	10
+3.2.1	模块/子系统分解	10
+3.2.2	并发进程处理分解	10
+3.2.3	数据分解	10
+3.3	依赖性描述	11
+3.3.1	运行设计	11
+3.3.2	数据依赖关系	11
+3.4	接口描述	11
+3.4.1	模块/子系统接口	11
+3.4.2	进程接口	12
+4	第二层设计描述（可选）	13
+4.1	模块1名称	13
+4.1.1	模块1总体结构	13
+4.1.2	模块分解描述	13
+4.1.3	数据实体描述	13
+4.1.4	依赖性描述	13
+4.1.5	接口描述	13
+5	可靠性分析（可选）	13
+5.1	SFMEA分析表	14
+5.2	SFMEA分析问题表	14
+6	配置和控制（可选）	14
+6.1	启动	14
+6.2	关闭	14
+6.3	MIB表项的创建	14
+6.4	MIB表项的删除	15
+6.5	MIB表项的更改	15
+7	数据库（可选）	15
+7.1	实体、属性及它们之间的关系	15
+7.2	实体关系 图	15
+8	模块1详细设计	16
+8.1	数据描述	16
+8.1.1	简单数据描述；	16
+8.1.2	结构1	16
+8.1.3	结构2	16
+8.2	函数描述	17
+8.2.1	函数1	17
+8.2.2	函数2	18
+9	模块2详细设计	20
+10	错误处理	20
+10.1	系统错误	20
+10.2	接口错误	20
+10.3	协议错误	20
+
+ 
+表目录
+Table1	**表	错误！未定义书签。
+表1	**表	错误！未定义书签。
+图目录
+Figure 1	**图	错误！未定义书签。
+图 1	**图	错误！未定义书签。
+ 
+AMCT支持将NVFP4格式的模型权重转为HiF4格式的工具软件设计说明书
+关键词：			
+NVFP4, HiF4, 离线转换，权重反量化，伪量化
+摘    要：
+      本文档描述 NVFP4→BF16 离线权重解码工具（unpack_nvfp4）的软件设计。工具全程用PyTorch执行，不包括新算子。AMCT框架在CLI输入 deploy / ptq --quant_dtype hifp 后自动探测输入格式，先将 NVFP4 解码为 BF16，再由仓库内已有的HiF4-cast工具执行 HiF4 打包或伪量化。HiF4 步骤不属于本解码工具。
+
+缩略语清单：
+
+缩略语	英文全名	中文解释
+NVFP4	NVIDIA Float Point 4-bit	NVIDIA 定义的 4 位浮点格式（E2M1 + E4M3 block scale + global scale）
+TRT-LLM	TensorRT Large Language Model	NVIDIA 大语言模型推理引擎
+E2M1	2-bit Exponent, 1-bit Mantissa	2 位指数、1 位尾数的 4-bit 浮点
+E4M3	4-bit Exponent, 3-bit Mantissa	4 位指数、3 位尾数的 8-bit 浮点（NVFP4 块 scale 格式）
+BF16	Brain Floating Point 16	16 位脑浮点格式
+HiF4	High-precision Float 4-bit	4 比特高精度浮点格式
+Safetensors	Safe Tensors	安全的模型权重序列化格式
+AMCT	Ascend Model Compression Toolkit	昇腾模型压缩工具包
+SF	Scale Factor	缩放因子
+
+
+ 
+
+1	简介
+1.1	目的
+文档的目的在于说明 将NVFP4权重转为HiF4格式的工具的设计思路、各模块的职责边界、关键数据结构和函数接口，使开发者能快速定位代码并理解调用链路。
+1.2	范围
+本文档包括两部分：
+-	将NVFP4解码为FP16的算法：放在amct_pytorch/common/utils/decode/路径中。其中包括三个文件，
+o	FP4格式的解包功能，包括E2M1 nibble 解包与码值转换。把这部分单独摘出来是因为后续的MXFP4格式转换工具也需要用到这部分功能。放在fp4_formats.py中。
+o	NVFP4转BF16的工具。实现 nvfp4_to_bf16、E4M3 scale 解码、张量转换策略、逐分片解码循环。放在unpack_nvfp4.py中。
+o	自动检测输入模型格式的工具。放在detect.py中，会根据格式分配不同的解码工具。目前能检测浮点、HiF4与NVFP4格式。对于其他非法格式会报错。
+-	为了让ptq / deploy 能在检测到NVFP4输入权重格式后自动调用“探测 → 解码 → HiF4”的流程，在amct_pytorch/common/utils/decode/detect.py里注册nvfp4,。
+1.2.1	软件名称
+NVFP4转HiF4工具
+1.2.2	软件功能
+能将NVFP4紧凑字节格式解码为BF16格式，并量化为HiF4格式。在用户通过deploy / ptq --quant_dtype hifp 输入NVFP4格式的模型权重后，先通过 detect.py 自动探测输入格式并分配相应的解码函数unpack_nvfp4.py，完成逐分片解码。接着用框架内已有的HiF4-cast工具量化为HiF4格式。
+
+2	第零层设计描述
+2.1	软件系统上下文定义
+该 NVPF4->HiF4格式转换功能本身依赖AMCT仓库，也需要AMCT内已经集成HiF4量化功能。除此之外，需要NVFP4格式的模型权重作为输入。该工具在算法上只新增PyTorch上实现的NVPF4->BF16解码功能，作为HiF4-cast工具的输入。
+2.2	设计约束 
+不适用。
+2.2.1	遵循标准
+2.2.2	硬件限制
+2.2.3	技术限制
+2.2.4	系统配置
+2.3	设计思路(可选)
+不适用。
+2.4	协议一致性问题设计
+不适用。
+3	第一层设计描述
+3.1	总体结构
+3.1.1	模块划分
+首先我们列出该工具做出的所有新增和改动文件。⊕代表新增文件。
+amct_pytorch/
+└── common/utils/decode/                     解码工具目录
+      ├── ⊕ fp4_formats.py     共享 FP4 codec（纯函数）：unpack_nibbles, decode_fp4_e2m1, e2m1_lut, _as_uint8
+      ├── ⊕ unpack_nvfp4.py    NVFP4 反量化 + 策略 + 逐分片解码循环 + CLI
+      │       ├ nvfp4_to_bf16() / decode_sf_to_fp32()   NVFP4 反量化（复用 codec）+ E4M3 块 scale 解码
+      │       ├ should_drop_key() / transform_fn()      key 过滤 / 每张量策略（丢弃·解码·拷贝）
+      │       └ main() / build_parser()                 逐分片解码循环 + CLI（--model / --output_dir）
+      ├── detect.py          注册nvfp4, 让这种输入权重格式能被自动检测到。
+      ├── unpack_hif4.py     HiF4 packed→float 解包（仓库内已有。ptq 对 hif4 输入直接调它）
+      ├── ⊕ README.md / requirements.txt
+      └──__init__.py
+
+
+该工具能在 ptq / deploy --quant_dtype hifp --bit_config <4bit.yaml> 的一次调用内自动完成「自动检测 → 解码 → （下游 HiF4）」步骤。解码这一步无需指定输入格式（自动检测），另外HiF4 是免校准算法，所以不需要传入—algos参数，留空即可。工具包括2个子模块: 
+-	NVFP4特有的解码函数，以及
+-	可以被共用的FP4字节解包工具。
+
+
+现将不同模型输入格式做HiF4量化时需要调用的函数链整理如下。可以分成三种，①不走workflow，②调用LlmPtqWorkflow或者③调用LlmDeployWorkflow。
+
+输入格式	对HiF4进行伪量化时，调用
+ptq --quant_dtype hifp	对HiF4进行打包时，调用
+deploy --quant_dtype hifp
+hif4（仓库内已有）	①不走 workflow， 因为已经是HiF4格式，不需要通过workflow加载完整的模型进行解码和量化。直接调用unpack_hif4_checkpoint，把 HiF4 解包还原成 float。	不需要做处理
+nvfp4（本次新接入）	②调用LlmPtqWorkflow，解码 nvfp4→BF16 → 伪量化 → float	③调用 LlmDeployWorkflow，解码 nvfp4→BF16 → 打包 → HiF4 packed
+mxfp4 / mxfp8（本次没有接入，计划中。）	②同上	③同上
+fp16 / bf16 （仓库内已有）	②调用LlmPtqWorkflow，不解码 → 伪量化 → float	③调用LlmDeployWorkflow：不解码 → 打包→ HiF4 packed
+
+完整调用链如下，
+
+共用 CLI:  --quant_dtype hifp  --bit_config configs/hifloat4.yaml  --model X  --output_dir Y   (--algos 留空 → 免校准)
+
+┌ ptq    :  cli/llm/ptq.py::main()  路由
+│             → detect_source_format(X) → _run_hif4_convert     ←amct_pytorch/common/utils/decode/detect.py自动检测输入格式
+│                 ├ "hif4" → unpack_hif4_checkpoint(X, Y)           ← ① 不走 workflow：直接解包还原 float
+│                 └ NVFP4, 浮点或其他格式   → LlmPtqConvertWorkflow(...).run()        ← ② ⊕新增类（继承 LlmDeployWorkflow）
+│
+└ deploy :  cli/llm/deploy.py::main() → LlmDeployWorkflow(...).run()  ← ③ 原版基类，无路由
+      │
+      ▼  ── ②③ 共用（各自调用detect.detect_and_decode + checkpoint_io.export_blockwise）, run() → setup()
+      ├ _detect_and_decode_source() ⊕新增   调用detect.py::detect_source_format() 自动检测格式；NVFP4或其他格式→用decode_to_bf16 解码为 BF16、重定向 model_path；float 透传
+      │     └► decode_to_bf16 → unpack_nvfp4.main(--model, --output_dir)   ← NVFP4解码工具（逐分片循环）
+      │            ├ resolve_index / invert_weight_map            基线分片读写函数：取分片计划
+      │            ├ for shard,key → transform_fn（丢弃/解码/拷贝）
+      │            │      └ nvfp4_to_bf16 → unpack_nibbles / decode_fp4_e2m1    fp4_formats 共享 codec
+      │            └ save_shard / write_index                     基线分片读写函数：写出 BF16
+      └ _build_pipeline()                      在 BF16 上建模型
+   → _blockwise_export() → 逐层 _export_block()      ◀── ②③ 唯一分叉点，因为输出的模型格式分为伪量化和打包 ──▶
+      ├ [ptq / ②]    export_block_fakequant   每层 fake_quant     → float
+      └ [deploy / ③] export_block_deploy      每层 export_deploy  → HiF4 packed
+   → CheckpointShardWriter 写出
+      ├ [ptq / ②]    float checkpoint    （_refresh_config → 纯 float config）
+      └ [deploy / ③] HiF4 packed         （_refresh_config → quantization_config）
+
+
+3.2	分解描述
+3.2.1	模块/子系统分解
+1.	子模块1 ：反量化 + 逐分片解码（unpack_nvfp4.py，用于解码NVFP4格式到BF16格式）
+当模型输入格式被检测为nvfp4后，会调用该文件，main 跑一个小的逐分片解码循环（无通用遍历函数）。
+main(--model, --output_dir)
+├── resolve_index(model)                      ← 由源 checkpoint 自身 index 推导分片计划
+├── invert_weight_map(weight_map) → by_file
+├── _load(shard) / _lookup(key)               ← 本地字典缓存 + 跨分片 scale 查找
+└── for shard, keys in by_file:  for key in keys:
+    ├── tensor = _load(shard)[key]            ← 缺失 → 记 missing 跳过
+    ├── transform_fn(key, tensor, _lookup)
+    │   ├── should_drop_key(key) → 丢弃
+    │   ├── _lookup(sf_key) / _lookup(sfg_key)
+    │   └── nvfp4_to_bf16() → BF16            ← 复用④ codec；仅解码，HiF4 由下游施加
+    ├── 累积 out_tensors → save_shard(output_dir, shard, out_tensors)
+    └── write_index(output_dir, out_weight_map, metadata)
+
+该循环内的功能如下，
+-	每张量，根据情况决定是丢弃， 解码 还是 直拷。 — transform_fn(key, tensor, lookup) -> Optional[Tensor]（None=丢弃、Tensor=写入）：① should_drop_key(key) → None（丢弃量化中间量）；② .weight 且 lookup(weight_scale) 存在 → nvfp4_to_bf16(tensor, sf, sfg, O, K) → BF16（仅解码，不施加 HiF4）；③ 其他 → 浮点 .to(bfloat16) 直拷，非浮点原样返回。
+-	判断并丢弃 NVFP4 量化中间量 。 should_drop_key(key) -> bool：用两个 tuple 判断——_DROP_SUFFIXES（.input_scale / .inv_input_scale / .weight_scale / .weight_scale_2 / .alpha / .kv_scales / .inv_kv_scales / .pre_quant_scale）与 _DROP_CONTAINS（input_scale / inv_input_scale / weight_scale_2 / weight_scale / scalar_alpha / alpha / kv_scales / inv_kv_scales，对每项匹配 .xxx / _xxx 后缀或整名）。
+-	完成NVFP4 紧凑字节 → BF16 反量化的全流程。 nvfp4_to_bf16(weight_fp4_packed, weight_scale, weight_scale_2, out_features, in_features, sf_vec_size=16) -> bfloat16 [O,K]：输入 weight_fp4_packed uint8 [O,K/2]、weight_scale（E4M3 块 scale，1D [nrows*ncols] 或 2D，uint8 view 或 float8_e4m3fn）、weight_scale_2（全局 per-channel [O]）、sf_vec_size 默认 16。流程：调用子模块4的unpack_nibbles → decode_fp4_e2m1（④ codec）得 E2M1 值 → pad (O→128, K/16→×4) 后裁剪 → decode_sf_to_fp32（E4M3→fp32，这部分是NVFP4 才会用到的，所以放在子模块3中）→ w_e2m1[:O,:K] × SF_block × SF_global → bfloat16。
+
+2.	子模块2： 可以被复用的FP4字节拆包函数
+这部分函数能被NVFP4, MXFP4 共用，所以单独拆出来，包括「字节↔nibble、码↔值」
+的转换。
+-	字节 → 4-bit nibble — unpack_nibbles(packed_u8, low_first=True)：uint8 [...,K/2] → [...,K]（每字节拆两个 4-bit nibble；_as_uint8 先归一化、兼容 int8）。
+-	4-bit 码 → 数值 — decode_fp4_e2m1(codes) / e2m1_lut()：4-bit code (0..15) → float32 E2M1 值（LUT 查表，0..7 → {0,0.5,1,1.5,2,3,4,6}，8..15 为对应负值）。
+
+
+
+3.2.2	并发进程处理分解
+不适用。
+3.2.3	数据分解
+不适用。格式转换过程中用到的均为外部数据实体，没有新增自己定义的数据格式。
+3.3	依赖性描述
+不适用。
+3.3.1	运行设计
+可参见3.1.1部分的文件路径，模块4会对模块1,2,3进行调用，除此之外没有多余的依赖关系。
+3.3.2	数据依赖关系
+不适用。
+3.4	接口描述
+不适用。
+3.4.1	模块/子系统接口
+1.	模块/子系统1提供的接口
+3.4.2	进程接口
+不适用。
+1.	进程1描述
+  
+
+4	错误处理
+4.1	系统错误
+不适用。
+4.2	接口错误
+错误类型	检测位置	处理办法
+--model 无 index.json/model.safetensors	resolve_index	FileNotFoundError
+
+4.3	协议错误
+错误类型	检测位置	处理办法
+key 在 NVFP4 ckpt 中不存在	逐分片循环 → _lookup	标记 missing，跳过继续
+weight_scale.dim() 非 1/2	nvfp4_to_bf16	ValueError
+weight 无配对的 weight_scale_2	transform_fn → _lookup 返回 None	仍进入 convert 路径（w_sfg=None），反量化函数可能报错
+ 
+参考资料清单：
+(1)	Luo, Y., Huang, J., Cheng, Y., Yu, Z., Zhang, K., Hong, K., Ma, X., Wang, X., Tong, A., Hu, G., Xu, Y., Taghian, M., Wu, P., Li, G., Peng, Y., Hu, T., Chen, M., Mi, M. B., Liu, H., ... Liao, H. (2026). HiFloat4 format for language model inference [Preprint]. arXiv. https://arxiv.org/abs/2602.11287
+(2)	Global Computing Consortium. (n.d.). HiFloat4 [Computer software]. GitHub. https://github.com/global-computing-consortium/HiFloat4
+(3)	CANN. (n.d.). AMCT [Computer software]. GitCode. https://gitcode.com/cann/amct
+(4)	TRT-LLM NVFP4 格式文档。 NVIDIA. (n.d.). TensorRT-LLM: Quantization. GitHub. Retrieved July 7, 2026, from https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/features/quantization.md
